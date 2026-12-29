@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: nvr-4km4l/technology-governance
-          ref: fix/github-actions-author-compatibility
+          ref: feature/dependency-version-inventory
           path: governance
           persist-credentials: false
 
@@ -266,6 +266,101 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               throw "Developer vulnerability issue creation failed."
           }
+      # Developer dependency version inventory
+      - name: Scan Developer Dependencies
+        id: dependency_inventory
+        shell: pwsh
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+          PROJECT_TYPE: ${{ inputs.project_type }}
+          REPOSITORY_NAME: ${{ github.event.repository.name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $projectRoot = Join-Path $env:GITHUB_WORKSPACE "developer-project"
+          $projectPath = Join-Path $projectRoot $env:PROJECT_PATH
+
+          $scannerPath = Join-Path $env:GITHUB_WORKSPACE "governance\scripts\scan-developer-dependencies.ps1"
+
+          $reportPath = Join-Path $env:GITHUB_WORKSPACE "governance\reports\developer-dependency-report.json"
+
+          if (-not (Test-Path -LiteralPath $scannerPath -PathType Leaf)) {
+              throw "Dependency inventory scanner not found: $scannerPath"
+          }
+
+          $scannerArguments = @(
+              '-NoProfile'
+              '-NonInteractive'
+              '-File'
+              $scannerPath
+              '-ProjectPath'
+              $projectPath
+              '-ProjectType'
+              $env:PROJECT_TYPE
+              '-RepositoryName'
+              $env:REPOSITORY_NAME
+              '-OutputPath'
+              $reportPath
+          )
+
+          & "C:\Program Files\PowerShell\7\pwsh.exe" @scannerArguments
+
+          if ($LASTEXITCODE -ne 0) {
+              throw "Developer dependency inventory scan failed."
+          }
+
+          if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+              throw "Dependency inventory report was not generated."
+          }
+
+          $report = Get-Content -LiteralPath $reportPath -Raw |
+              ConvertFrom-Json -AsHashtable
+
+          if ($report.reportName -ne 'Technology Dependency Inventory Report') {
+              throw "Unexpected dependency inventory report name."
+          }
+
+          if ($report.schemaVersion -ne 1) {
+              throw "Unsupported dependency inventory report schema."
+          }
+
+          if (@($report.repositories).Count -ne 1) {
+              throw "Unexpected repository count in dependency inventory report."
+          }
+
+          $repository = $report.repositories[0]
+
+          if ($repository.status -notin @('Completed', 'NoDependencies')) {
+              throw "Dependency inventory report has an invalid status."
+          }
+
+          if ($repository.repositoryName -ne $env:REPOSITORY_NAME) {
+              throw "Dependency inventory repository name mismatch."
+          }
+
+          if ($repository.dependencies.Count -ne $repository.summary.totalDependencies) {
+              throw "Dependency inventory count mismatch."
+          }
+
+          Write-Host "Developer dependency inventory completed."
+          Write-Host "Repository: $($repository.repositoryName)"
+          Write-Host "Status: $($repository.status)"
+          Write-Host "Projects scanned: $($repository.totalProjectsScanned)"
+          Write-Host "Total dependencies: $($repository.summary.totalDependencies)"
+          Write-Host "Direct dependencies: $($repository.summary.direct)"
+          Write-Host "Transitive dependencies: $($repository.summary.transitive)"
+          Write-Host "Unique packages: $($repository.summary.uniquePackages)"
+          Write-Host "Unique package versions: $($repository.summary.uniquePackageVersions)"
+
+          "inventory_status=$($repository.status)" >> $env:GITHUB_OUTPUT
+      # Upload dependency inventory report
+      - name: Upload Developer Dependency Report
+        if: ${{ success() && steps.dependency_inventory.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: developer-dependency-report
+          path: governance/reports/developer-dependency-report.json
+          if-no-files-found: error
 
       - name: Set Scan Status
         id: status
